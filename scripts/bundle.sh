@@ -66,14 +66,25 @@ if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
     exit 1
 fi
 
+build_icon() (
+    local tmp iconset
+    tmp="$(mktemp -d "${TMPDIR:-/tmp}/crank-icon.XXXXXX")"
+    trap 'rm -rf "$tmp"' EXIT
+    iconset="$tmp/AppIcon.iconset"
+    mkdir "$iconset"
+    xcrun swift scripts/app-icon.swift assets/icon.png "$iconset"
+    iconutil -c icns "$iconset" -o "$CONTENTS_DIR/Resources/AppIcon.icns"
+)
+
 cd "$ROOT_DIR"
 
 if [[ "$DMG_ONLY" != "1" ]]; then
     echo "Building Crank release binary with $BLOOD_BIN..."
     rm -rf "$BUNDLE_DIR"
-    mkdir -p "$MACOS_DIR"
+    mkdir -p "$MACOS_DIR" "$CONTENTS_DIR/Resources"
     "$BLOOD_BIN" build crank.main --release -o "$MACOS_DIR/$APP_NAME"
     cp "$ROOT_DIR/packaging/Info.plist" "$CONTENTS_DIR/Info.plist"
+    build_icon
 
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$CONTENTS_DIR/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$CONTENTS_DIR/Info.plist"
