@@ -2,7 +2,7 @@
 
 A minimal macOS menu bar utility that keeps your Mac awake. Written in [Blood](https://blood-lang.org/) for Apple Silicon (macOS 15+).
 
-- **Left-click** the cup icon to toggle keep-awake on or off
+- **Left-click** the heart to toggle keep-awake. A syringe appears in the heart while Crank is active.
 - **Right-click** for duration presets (`Indefinitely`, `15m`, `30m`, `1h`, `2h`, `5h`) and display vs. system-only sleep
 - Native IOKit power assertions — 0% CPU when idle or awake indefinitely
 - Cleanly releases assertions on quit, `Ctrl+C`, `SIGTERM`, or logout
@@ -13,7 +13,7 @@ A minimal macOS menu bar utility that keeps your Mac awake. Written in [Blood](h
 
 1. Download the latest `Crank-*-arm64.dmg` from [GitHub Releases](https://github.com/luckenco/crank/releases/latest).
 2. Open the DMG and drag `Crank.app` to `Applications`.
-3. Open **Crank** — the cup icon appears in your menu bar.
+3. Open **Crank** — the heart appears in your menu bar.
 
 ### Nix
 

@@ -20,6 +20,7 @@ static int32_t g_pending_kind = EV_NONE;
 static uint64_t g_pending_arg = 0;
 
 static NSStatusItem *g_status_item;
+static NSImage *g_idle_icon, *g_active_icon;
 static NSMenu *g_menu;
 static NSMenuItem *g_status_row, *g_toggle_item, *g_display_item, *g_preset_items[PRESET_COUNT];
 static dispatch_source_t g_sigint, g_sigterm;
@@ -115,6 +116,81 @@ static dispatch_source_t install_signal(int sig) {
     return src;
 }
 
+static NSImage *heart_icon(BOOL active) {
+    enum { size = 18 };
+    static const char idle[size][size + 1] = {
+        "..................",
+        "..................",
+        "..#####....#####..",
+        ".#######..#######.",
+        "########..########",
+        "##################",
+        "##################",
+        "##################",
+        "##################",
+        ".################.",
+        "..##############..",
+        "...############...",
+        "....##########....",
+        ".....########.....",
+        "......######......",
+        ".......####.......",
+        "........##........",
+        "..................",
+    };
+    static const char injected[size][size + 1] = {
+        "......YYYYYY......",
+        "........YY........",
+        "........YY........",
+        ".....YYYYYYYY.....",
+        ".......YYYY.......",
+        "..####.YYYY.####..",
+        ".#####.YYYY.#####.",
+        "######.YYYY.######",
+        "######.YYYY.######",
+        "######..YY..######",
+        ".######.YY.######.",
+        "..#####.YY.#####..",
+        "...####....####...",
+        "....##########....",
+        ".....########.....",
+        "......######......",
+        ".......####.......",
+        "........##........",
+    };
+    const char (*rows)[size + 1] = active ? injected : idle;
+    NSBezierPath *heart = [NSBezierPath bezierPath];
+    NSBezierPath *syringe = active ? [NSBezierPath bezierPath] : nil;
+    for (int y = 0; y < size; y++) {
+        for (int x = 0; x < size;) {
+            int start = x;
+            char pixel = rows[y][x++];
+            while (x < size && rows[y][x] == pixel) x++;
+            if (pixel == '.') continue;
+            NSBezierPath *path = pixel == '#' ? heart : syringe;
+            [path appendBezierPathWithRect:NSMakeRect(start, y, x - start, 1)];
+        }
+    }
+
+    NSColor *heartColor = active ? [NSColor colorWithSRGBRed:0.93 green:0.13 blue:0.24 alpha:1] : NSColor.blackColor;
+    NSImage *icon = [NSImage imageWithSize:NSMakeSize(size, size) flipped:YES drawingHandler:^BOOL(NSRect rect) {
+        (void)rect;
+        [heartColor setFill];
+        [heart fill];
+        if (active) {
+            // A half-point amber edge keeps the yellow visible on pale menu bars.
+            [[NSColor colorWithSRGBRed:0.68 green:0.39 blue:0.02 alpha:1] setStroke];
+            [syringe stroke];
+            [[NSColor colorWithSRGBRed:1 green:0.83 blue:0.12 alpha:1] setFill];
+            [syringe fill];
+        }
+        return YES;
+    }];
+    icon.template = !active;
+    icon.accessibilityDescription = active ? @"Crank active" : @"Crank inactive";
+    return icon;
+}
+
 int32_t crank_mac_init(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -130,6 +206,8 @@ int32_t crank_mac_init(void) {
         btn.action = @selector(onStatusClick:);
         [btn sendActionOn:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)];
         btn.font = [NSFont monospacedDigitSystemFontOfSize:12.0 weight:NSFontWeightMedium];
+        g_idle_icon = heart_icon(NO);
+        g_active_icon = heart_icon(YES);
 
         g_menu = [[NSMenu alloc] initWithTitle:@"Crank"];
         g_menu.autoenablesItems = NO;
@@ -198,11 +276,8 @@ void crank_mac_set_ui(
 ) {
     @autoreleasepool {
         NSStatusBarButton *btn = g_status_item.button;
-        NSImage *icon = [[NSImage imageWithSystemSymbolName:(active ? @"cup.and.saucer.fill" : @"cup.and.saucer")
-                                   accessibilityDescription:(active ? @"Crank active" : @"Crank inactive")]
-            imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:14.0 weight:NSFontWeightRegular]];
-        icon.template = YES;
-        btn.image = icon;
+        NSImage *icon = active ? g_active_icon : g_idle_icon;
+        if (btn.image != icon) btn.image = icon;
 
         NSString *title = nsstr(bar_title, bar_title_len);
         btn.title = title.length > 0 ? [@" " stringByAppendingString:title] : @"";
