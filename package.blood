@@ -1,0 +1,7 @@
+/// Crank: a lightweight macOS menu bar utility that keeps your Mac awake.
+Package {
+    name: "crank"
+    src: "src"
+    caps: []
+    test_caps: []
+}

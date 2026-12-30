@@ -1,0 +1,115 @@
+/// Pure state machine, duration formatting, and CLI parsing for Crank.
+namespace crank
+
+@derive(Copy, Eq)
+pub enum Mode {
+    Off
+    Indefinite
+    Timed { remaining_secs: u64 }
+}
+
+@derive(Copy, Eq)
+pub struct State {
+    pub mode: Mode = .Off
+    pub keep_display_awake: bool = true
+    pub last_duration_secs: u64 = 0u64
+}
+
+@derive(Copy, Eq)
+pub enum Action {
+    Toggle
+    /// `0` activates indefinitely; `> 0` activates a countdown for `secs`.
+    Activate { secs: u64 }
+    ToggleDisplaySleep
+    Tick { elapsed_secs: u64 }
+}
+
+@derive(Eq)
+pub struct CliError {
+    pub message: str
+}
+
+priv fn mode_for(secs: u64) -> Mode {
+    if secs == 0u64 { .Indefinite } else { .Timed { remaining_secs: secs } }
+}
+
+/// Returns IOKit assertion mode: `0` off, `1` display+system, `2` system-only.
+pub fn State.assertion_mode(s: State) -> u32 {
+    if s.mode is .Off { 0u32 } else if s.keep_display_awake { 1u32 } else { 2u32 }
+}
+
+pub fn State.bar_title(s: State) -> str {
+    match s.mode {
+        .Timed { remaining_secs } => format_duration(remaining_secs)
+        .Off | .Indefinite => ""
+    }
+}
+
+pub fn State.status_text(s: State) -> str {
+    let scope: str = if s.keep_display_awake { "display + system" } else { "system only" }
+    match s.mode {
+        .Off => "Crank: Inactive"
+        .Indefinite => "Crank: Awake indefinitely ($scope)"
+        .Timed { remaining_secs } => "Crank: Awake — ${format_duration(remaining_secs)} left ($scope)"
+    }
+}
+
+pub fn State.apply(mut s: State, action: Action) {
+    match action {
+        .Toggle => s.mode = if !(s.mode is .Off) { .Off } else { mode_for(s.last_duration_secs) }
+        .Activate { secs } => {
+            s.mode = mode_for(secs)
+            s.last_duration_secs = secs
+        }
+        .ToggleDisplaySleep => s.keep_display_awake = !s.keep_display_awake
+        .Tick { elapsed_secs } => if s.mode is .Timed { remaining_secs } {
+            s.mode = if elapsed_secs >= remaining_secs { .Off }
+                else { .Timed { remaining_secs: remaining_secs - elapsed_secs } }
+        }
+    }
+}
+
+pub fn format_duration(secs: u64) -> str {
+    if secs < 60u64 { return "${secs}s" }
+    let total_mins: u64 = (secs + 59u64) / 60u64
+    if total_mins < 60u64 { return "${total_mins}m" }
+    let hours: u64 = total_mins / 60u64
+    let mins: u64 = total_mins % 60u64
+    if mins == 0u64 { "${hours}h" } else { "${hours}h ${mins}m" }
+}
+
+/// Parses CLI arguments (excluding argv[0]). Returns `.None` for `--help`.
+pub fn parse_args(args: [str]) -> Option<State> fails { CliError } {
+    let s: State = State {}
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg: str = args[i].clone()
+        if arg == "-h" || arg == "--help" {
+            return .None
+        } else if arg == "-a" || arg == "--active" {
+            s.apply(.Activate { secs: 0u64 })
+        } else if arg == "--system-only" {
+            s.keep_display_awake = false
+        } else if arg == "--display" {
+            s.keep_display_awake = true
+        } else if arg == "-m" || arg == "--minutes" {
+            if i + 1u64 >= args.len() { fail CliError { message: "missing value for $arg" } }
+            i = i + 1u64
+            let mins: u64 = try {
+                std.num.parse_u64(args[i])?
+            } catch {
+                std.Malformed { .. } | std.Overflow { .. } => fail CliError { message: "invalid minutes value: ${args[i]}" }
+            }
+            if mins == 0u64 || mins > 10080u64 { fail CliError { message: "minutes must be between 1 and 10080" } }
+            s.apply(.Activate { secs: mins * 60u64 })
+        } else if !arg.starts_with("-psn_") {
+            fail CliError { message: "unknown argument: $arg" }
+        }
+        i = i + 1u64
+    }
+    .Some(s)
+}
+
+pub fn usage_text() -> str {
+    "Crank — keep your Mac awake from the menu bar\n\nUsage:\n  crank [options]\n\nOptions:\n  -a, --active          Start awake indefinitely\n  -m, --minutes <N>     Start awake for N minutes (1..=10080)\n      --system-only     Allow display sleep while keeping system awake\n      --display         Prevent display and system sleep (default)\n  -h, --help            Show this help message\n"
+}

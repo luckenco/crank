@@ -1,0 +1,6 @@
+.blood/
+dist/
+crank
+*.o
+*.dSYM/
+.DS_Store

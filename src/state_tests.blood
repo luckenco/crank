@@ -1,0 +1,59 @@
+/// Unit tests for Crank's state machine, formatting, and CLI parsing.
+namespace crank
+
+test "toggle, preset memory, and display sleep" {
+    let s = State {}
+    assert s.assertion_mode() == 0u32
+
+    s.apply(.Toggle)
+    assert s.mode == .Indefinite && s.assertion_mode() == 1u32
+
+    s.apply(.ToggleDisplaySleep)
+    assert !s.keep_display_awake && s.assertion_mode() == 2u32
+
+    s.apply(.Activate { secs: 1800u64 })
+    assert s.mode == .Timed { remaining_secs: 1800u64 } && s.bar_title() == "30m"
+
+    s.apply(.Toggle)
+    assert s.mode == .Off && s.assertion_mode() == 0u32
+
+    s.apply(.Toggle)
+    assert s.mode == .Timed { remaining_secs: 1800u64 } && s.assertion_mode() == 2u32
+
+    s.apply(.Activate { secs: 0u64 })
+    assert s.mode == .Indefinite && s.last_duration_secs == 0u64
+}
+
+test "countdown ticks and expires without underflow" {
+    let s = State {}
+    s.apply(.Activate { secs: 65u64 })
+    s.apply(.Tick { elapsed_secs: 5u64 })
+    assert s.mode == .Timed { remaining_secs: 60u64 } && s.bar_title() == "1m"
+
+    s.apply(.Tick { elapsed_secs: 15u64 })
+    assert s.bar_title() == "45s"
+
+    s.apply(.Tick { elapsed_secs: 100u64 })
+    assert s.mode == .Off && s.assertion_mode() == 0u32
+}
+
+test "duration formatting" {
+    assert format_duration(0u64) == "0s" && format_duration(59u64) == "59s"
+    assert format_duration(60u64) == "1m" && format_duration(61u64) == "2m"
+    assert format_duration(3600u64) == "1h" && format_duration(3601u64) == "1h 1m"
+}
+
+test "cli parsing" {
+    let a1: Vec<str> = ["--active", "--system-only"]
+    assert parse_args(a1.view_of())? == .Some(State { mode: .Indefinite, keep_display_awake: false, last_duration_secs: 0u64 })
+
+    let a2: Vec<str> = ["-m", "45", "-psn_0_12345"]
+    assert parse_args(a2.view_of())? == .Some(State { mode: .Timed { remaining_secs: 2700u64 }, keep_display_awake: true, last_duration_secs: 2700u64 })
+
+    let a3: Vec<str> = ["--help"]
+    assert parse_args(a3.view_of())? == .None
+
+    let bad: Vec<str> = ["--minutes", "0"]
+    let failed: bool = try { let _ = parse_args(bad.view_of())?; false } catch { CliError { .. } => true }
+    assert failed
+}
