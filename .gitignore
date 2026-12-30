@@ -4,3 +4,5 @@ crank
 *.o
 *.dSYM/
 .DS_Store
+result
+result-*
