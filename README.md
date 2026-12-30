@@ -50,7 +50,7 @@ This installs `Crank.app` (and `crank` on `PATH`) and starts it at login via `la
 
 ## Build from source
 
-Requires macOS 15+ (Apple Silicon), Xcode Command Line Tools, and the [Blood toolchain](https://blood-lang.org/) (`0.0.19`).
+Requires macOS 15+ (Apple Silicon), Xcode Command Line Tools, and the [Blood toolchain](https://blood-lang.org/) (`0.0.28`).
 
 ```sh
 blood check
