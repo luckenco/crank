@@ -1,0 +1,251 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Dry-run version without leading v (e.g. 0.1.0)"
+        required: true
+        default: "0.1.0"
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: macos-15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      dmg_name: ${{ steps.meta.outputs.dmg_name }}
+      signed: ${{ steps.signing.outputs.signed == 'true' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Blood
+        uses: anomalyco/blood/.github/actions/setup-blood@2d107f137191b2c89b36998034017627a48fbf34 # v0.0.19
+
+      - name: Check, test, and lint
+        run: |
+          blood check
+          blood test
+          blood lint
+          clang -fsyntax-only -std=c17 -fobjc-arc -Wall -Wextra -Werror native/crank_mac.m
+
+      - name: Resolve and validate version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          IS_TAG_PUSH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          if [[ "$IS_TAG_PUSH" == "true" ]]; then
+            RAW_VERSION="${REF_NAME#v}"
+          else
+            RAW_VERSION="${INPUT_VERSION#v}"
+          fi
+
+          if [[ ! "$RAW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release version '$RAW_VERSION' (expected semver like 0.1.0 or 0.1.0-rc.1)."
+            exit 1
+          fi
+
+          printf 'version=%s\n' "$RAW_VERSION" >> "$GITHUB_OUTPUT"
+          printf 'dmg_name=Crank-%s-arm64.dmg\n' "$RAW_VERSION" >> "$GITHUB_OUTPUT"
+
+      # Compile before importing signing keys or exposing notarization secrets to build steps.
+      - name: Build app bundle
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: ./scripts/bundle.sh
+
+      - name: Package dry-run DMG
+        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/v')
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: ./scripts/bundle.sh --dmg-only
+
+      - name: Configure Developer ID signing
+        id: signing
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          DEVELOPER_ID_CERT_P12: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}
+          APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          for var in \
+            DEVELOPER_ID_CERT_P12 \
+            DEVELOPER_ID_CERT_PASSWORD \
+            CODESIGN_IDENTITY \
+            APP_STORE_CONNECT_KEY_P8 \
+            APP_STORE_CONNECT_KEY_ID \
+            APP_STORE_CONNECT_ISSUER_ID; do
+            if [[ -z "${!var}" ]]; then
+              echo "::error::Tagged releases require $var to be set."
+              exit 1
+            fi
+          done
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/crank-signing.keychain-db"
+          CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+          trap 'rm -f "$CERT_PATH"' EXIT
+
+          umask 077
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          printf '%s' "$DEVELOPER_ID_CERT_P12" | base64 --decode > "$CERT_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" \
+            -P "$DEVELOPER_ID_CERT_PASSWORD" \
+            -x \
+            -T /usr/bin/codesign \
+            -T /usr/bin/security \
+            -t cert \
+            -f pkcs12 \
+            -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          KEYCHAINS=("$KEYCHAIN_PATH")
+          while IFS= read -r kc; do
+            kc="${kc#"${kc%%[![:space:]]*}"}"
+            kc="${kc%\"}"
+            kc="${kc#\"}"
+            [[ -n "$kc" ]] && KEYCHAINS+=("$kc")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "${KEYCHAINS[@]}"
+
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Sign, package, and notarize
+        if: steps.signing.outputs.signed == 'true'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          DMG_NAME: ${{ steps.meta.outputs.dmg_name }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}
+          APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" dist/Crank.app
+          codesign --verify --strict --verbose=2 dist/Crank.app
+
+          NOTARY_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          APP_ZIP_PATH="$RUNNER_TEMP/crank-app.zip"
+          trap 'rm -f "$NOTARY_KEY_PATH" "$APP_ZIP_PATH"' EXIT
+
+          umask 077
+          if [[ "$APP_STORE_CONNECT_KEY_P8" == *"-----BEGIN PRIVATE KEY-----"* ]]; then
+            printf '%s\n' "$APP_STORE_CONNECT_KEY_P8" > "$NOTARY_KEY_PATH"
+          else
+            printf '%s' "$APP_STORE_CONNECT_KEY_P8" | base64 --decode > "$NOTARY_KEY_PATH"
+          fi
+
+          NOTARY_AUTH=(
+            --key "$NOTARY_KEY_PATH"
+            --key-id "$APP_STORE_CONNECT_KEY_ID"
+            --issuer "$APP_STORE_CONNECT_ISSUER_ID"
+          )
+
+          notarize() {
+            local target="$1"
+            local result status id
+            result="$(xcrun notarytool submit "$target" "${NOTARY_AUTH[@]}" --wait --output-format json)"
+            echo "$result"
+
+            status="$(printf '%s' "$result" | jq -r '.status')"
+            if [[ "$status" != "Accepted" ]]; then
+              id="$(printf '%s' "$result" | jq -r '.id')"
+              xcrun notarytool log "$id" "${NOTARY_AUTH[@]}" || true
+              echo "::error::Notarization failed for $target (status: $status)"
+              exit 1
+            fi
+          }
+
+          # Notarize and staple the .app first so dragging it out of the DMG works offline.
+          ditto -c -k --keepParent dist/Crank.app "$APP_ZIP_PATH"
+          notarize "$APP_ZIP_PATH"
+          xcrun stapler staple dist/Crank.app
+          xcrun stapler validate dist/Crank.app
+          spctl --assess --type execute --verbose=4 dist/Crank.app
+
+          # Package and sign the DMG around the stapled .app, then notarize and staple the DMG.
+          ./scripts/bundle.sh --dmg-only
+          DMG_PATH="dist/$DMG_NAME"
+          notarize "$DMG_PATH"
+          xcrun stapler staple "$DMG_PATH"
+          xcrun stapler validate "$DMG_PATH"
+          spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG_PATH"
+
+      - name: Generate SHA-256 checksums
+        env:
+          DMG_NAME: ${{ steps.meta.outputs.dmg_name }}
+        run: |
+          (cd dist && shasum -a 256 "$DMG_NAME" > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Cleanup signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/crank-signing.keychain-db" 2>/dev/null || true
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dmg
+          path: |
+            dist/${{ steps.meta.outputs.dmg_name }}
+            dist/SHA256SUMS
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dmg
+          path: dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          DMG_NAME: ${{ needs.build.outputs.dmg_name }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "dist/$DMG_NAME" \
+              "dist/SHA256SUMS" \
+              --repo "$REPO"
+          else
+            EXTRA_ARGS=()
+            if [[ "$TAG" == *-* ]]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG" \
+              "dist/$DMG_NAME" \
+              "dist/SHA256SUMS" \
+              --repo "$REPO" \
+              --title "Crank $TAG" \
+              --verify-tag \
+              --generate-notes \
+              "${EXTRA_ARGS[@]}"
+          fi
