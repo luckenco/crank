@@ -7,11 +7,11 @@
 
 stdenvNoCC.mkDerivation (final: {
   pname = "crank";
-  version = "0.1.1";
+  version = "0.1.3";
 
   src = fetchurl {
     url = "https://github.com/luckenco/crank/releases/download/v${final.version}/Crank-${final.version}-arm64.dmg";
-    hash = "sha256-EugLQ8xx2/kYFJWnFPBVhCE1Zxiann7dRrmLeee9qs0=";
+    hash = "sha256-1QAdZWIOaFAfRY6jlnJj2b6fPbgCA1niX/iq+TmCqkk=";
   };
 
   nativeBuildInputs = [ _7zz ];
