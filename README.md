@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="128" alt="Crank active: red pixel heart with a yellow syringe">
+
 # Crank
 
 A minimal macOS menu bar utility that keeps your Mac awake. Written in [Blood](https://blood-lang.org/) for Apple Silicon (macOS 15+).
