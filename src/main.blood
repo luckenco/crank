@@ -1,0 +1,100 @@
+/// Entry point, macOS FFI bindings, and menu bar event loop for Crank.
+namespace crank
+
+priv const EV_TICK: i32 = 1i32
+priv const EV_TOGGLE: i32 = 2i32
+priv const EV_ACTIVATE: i32 = 3i32
+priv const EV_TOGGLE_DISPLAY_SLEEP: i32 = 4i32
+priv const EV_QUIT: i32 = 5i32
+
+pub extern service CrankMac {
+    @target(os = "macos")
+    fn init() -> i32 = "crank_mac_init"
+
+    @target(os = "macos")
+    fn wait_event(enable_tick: u32, mut out_arg: u64) -> i32 = "crank_mac_wait_event"
+
+    @target(os = "macos")
+    fn set_ui(
+        active: u32, keep_display_awake: u32, selected_preset_secs: u64,
+        bar_title: [u8], status_text: [u8],
+    ) = "crank_mac_set_ui"
+
+    @target(os = "macos")
+    fn set_assertion(mode: u32) -> i32 = "crank_mac_set_assertion"
+
+    @target(os = "macos")
+    fn shutdown() = "crank_mac_shutdown"
+}
+
+priv fn sync_host(s: State) -> bool needs { CrankMac, std.sys.Stdio } {
+    let rc: i32 = CrankMac.set_assertion(s.assertion_mode())
+    if rc != 0i32 {
+        std.sys.Stdio.eprintln("crank: IOKit power assertion failed (code $rc)")
+        return false
+    }
+    let selected: u64 = if s.mode is .Timed { .. } { s.last_duration_secs } else { 0u64 }
+    CrankMac.set_ui(
+        if s.mode is .Off { 0u32 } else { 1u32 },
+        if s.keep_display_awake { 1u32 } else { 0u32 },
+        selected,
+        s.bar_title(),
+        s.status_text(),
+    )
+    true
+}
+
+priv fn run_app(initial: State) -> u8 needs { CrankMac, std.sys.Stdio } {
+    if CrankMac.init() != 0i32 {
+        std.sys.Stdio.eprintln("crank: failed to initialize macOS status bar item")
+        return 1u8
+    }
+    defer CrankMac.shutdown()
+
+    let state: State = initial
+    if !sync_host(state) {
+        state.mode = .Off
+        let _ = sync_host(state)
+    }
+
+    loop {
+        let arg: u64 = 0u64
+        let tick: u32 = if state.mode is .Timed { .. } { 1u32 } else { 0u32 }
+        let kind: i32 = CrankMac.wait_event(tick, mut arg)
+        if kind == EV_QUIT { break }
+        let action: Action = if kind == EV_TICK { .Tick { elapsed_secs: arg } }
+            else if kind == EV_TOGGLE { .Toggle }
+            else if kind == EV_ACTIVATE { .Activate { secs: arg } }
+            else if kind == EV_TOGGLE_DISPLAY_SLEEP { .ToggleDisplaySleep }
+            else { continue }
+        let prev: State = state
+        state.apply(action)
+        if !sync_host(state) { state = prev }
+    }
+
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, CrankMac } {
+        let args: Vec<str> = std.os.args()
+        let initial: Option<State> = try {
+            parse_args(args.view_of())?
+        } catch {
+            CliError { message } => {
+                std.sys.Stdio.eprintln("crank: $message\n${usage_text()}")
+                return 2u8
+            }
+        }
+
+        match initial {
+            .None => try {
+                std.sys.Stdio.write_out(usage_text())?
+                0u8
+            } catch {
+                std.sys.IoError { .. } => 1u8
+            }
+            .Some(state) => run_app(state)
+        }
+    }
+}
